@@ -15,8 +15,6 @@ jobs:
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
-    outputs:
-      projectVersion: ${{ steps.get_version.outputs.version }}
     steps:
       - name: Setup Maven Action
         uses: s4u/setup-maven-action@v1.20.0
@@ -25,23 +23,13 @@ jobs:
           java-distribution: liberica
           checkout-persist-credentials: true
           cache-prefix: ${{ runner.arch }}
-          settings-servers: |
-            [{
-                "id": "reposilite-releases",
-                "username": "${{ secrets.REPOSILITE_USERNAME }}",
-                "password": "${{ secrets.REPOSILITE_PASSWORD }}"
-            },
-            {
-                "id": "reposilite-snapshots",
-                "username": "${{ secrets.REPOSILITE_USERNAME }}",
-                "password": "${{ secrets.REPOSILITE_PASSWORD }}"
-            }]
-      - name: Get Maven version
+      - name: Get Maven coordinates
         id: get_version
         run: |
           VERSION=$(mvn help:evaluate -Dexpression=project.version -q -DforceStdout)
-          echo $VERSION
-          echo "version=$VERSION" >> $GITHUB_OUTPUT
+          ARTIFACT_ID=$(mvn help:evaluate -Dexpression=project.artifactId -q -DforceStdout)
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "artifact_id=$ARTIFACT_ID" >> "$GITHUB_OUTPUT"
 
       - name: Log in to the Container registry
         uses: docker/login-action@v4
@@ -50,24 +38,23 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Build with Maven
-        run: mvn clean deploy
+        run: mvn clean package
 
-      - name: Push Images to Docker Registry
-        run: docker push -a bjoggis/housekeeper
-  manifest:
-    needs: build
-    runs-on: ubuntu-latest
-    steps:
-      - name: Login to DockerHub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_TOKEN }}
-      - name: create-manifest
+      - name: Build Docker image
+        env:
+          PROJECT_VERSION: ${{ steps.get_version.outputs.version }}
+          ARTIFACT_ID: ${{ steps.get_version.outputs.artifact_id }}
+        run: >-
+          docker build
+          --build-arg "JAR_FILE=target/${ARTIFACT_ID}-${PROJECT_VERSION}.jar"
+          --tag "bjoggis/${ARTIFACT_ID}:v${PROJECT_VERSION}"
+          --tag "bjoggis/${ARTIFACT_ID}:latest"
+          .
+
+      - name: Push Docker image
+        env:
+          PROJECT_VERSION: ${{ steps.get_version.outputs.version }}
+          ARTIFACT_ID: ${{ steps.get_version.outputs.artifact_id }}
         run: |
-          PROJECT_VERSION=${{ needs.build.outputs.projectVersion }}
-          echo $PROJECT_VERSION
-          docker manifest create bjoggis/housekeeper:v$PROJECT_VERSION --amend bjoggis/housekeeper:v$PROJECT_VERSION-x86_64
-          docker manifest push bjoggis/housekeeper:v$PROJECT_VERSION
-          docker manifest create bjoggis/housekeeper:latest --amend bjoggis/housekeeper:v$PROJECT_VERSION-x86_64
-          docker manifest push bjoggis/housekeeper:latest
+          docker push "bjoggis/${ARTIFACT_ID}:v${PROJECT_VERSION}"
+          docker push "bjoggis/${ARTIFACT_ID}:latest"
